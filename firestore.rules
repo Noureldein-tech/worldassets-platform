@@ -1,0 +1,247 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Helper functions
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function getRole() {
+      return getUserData().role.lower();
+    }
+
+    function isOrgMember(orgId) {
+      return isAuthenticated() && getUserData().orgId == orgId;
+    }
+
+    function isOwnerOrAdmin() {
+      let r = getRole();
+      return r == 'owner' || r == 'ceo' || r == 'admin' || r == 'administrator' || r == 'director';
+    }
+
+    function isAssetManager() {
+      let r = getRole();
+      return r == 'manager' || r == 'asset manager';
+    }
+
+    function isAccountant() {
+      let r = getRole();
+      return r == 'accountant' || r == 'analyst';
+    }
+
+    function isMaintenance() {
+      let r = getRole();
+      return r == 'maintenance' || r == 'engineer';
+    }
+
+    function isTechnician() {
+      let r = getRole();
+      return r == 'technician';
+    }
+
+    function isAuditor() {
+      let r = getRole();
+      return r == 'auditor';
+    }
+
+    function isViewer() {
+      let r = getRole();
+      return r == 'viewer' || r == 'guest';
+    }
+
+    // 1. Users collection rules
+    match /users/{userId} {
+      // Any authenticated user can read other users in the same organization
+      allow read: if isAuthenticated() && (request.auth.uid == userId || resource.data.orgId == getUserData().orgId);
+      // User can create their own document
+      allow create: if isAuthenticated() && request.auth.uid == userId;
+      // User can update their own document, but cannot change their role or orgId unless they are Owner/Admin, or they are correcting a missing/placeholder orgId
+      allow update: if isAuthenticated() && 
+        (
+          (
+            request.auth.uid == userId && 
+            (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['role'])) &&
+            (
+              (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['orgId'])) ||
+              (!('orgId' in resource.data) || resource.data.orgId == null || resource.data.orgId == '' || resource.data.orgId == 'default_org')
+            )
+          ) ||
+          (resource.data.orgId == getUserData().orgId && isOwnerOrAdmin())
+        );
+      // Only Owner/Admin of the same organization can delete user profiles
+      allow delete: if isAuthenticated() && resource.data.orgId == getUserData().orgId && isOwnerOrAdmin();
+    }
+
+    // 2. Organizations collection rules
+    match /organizations/{orgId} {
+      // Member of the organization can read organization settings
+      allow read: if isOrgMember(orgId);
+      // Only Owner or Admin can write organization settings
+      allow write: if isOrgMember(orgId) && isOwnerOrAdmin();
+    }
+
+    // 3. Email OTPs and Rate Limits - backend only
+    match /email_otps/{email} {
+      allow read, write: if false;
+    }
+    match /email_rate_limits/{email} {
+      allow read, write: if false;
+    }
+
+    // 4. Audit Logs - Scoped by organization, only visible to Owner/Admin/Auditor/Accountant/AssetManager
+    match /audit_logs/{logId} {
+      allow read: if isAuthenticated() && 
+        resource.data.organizationId == getUserData().orgId &&
+        (isOwnerOrAdmin() || isAssetManager() || isAuditor() || isAccountant());
+      // System or authorized user can write audit logs (write organization check)
+      allow write: if isAuthenticated() &&
+        (resource == null || resource.data.organizationId == getUserData().orgId) &&
+        (request.resource.data.organizationId == getUserData().orgId);
+    }
+
+    // 5. Assets
+    match /assets/{assetId} {
+      allow read: if isAuthenticated() && 
+        resource.data.organizationId == getUserData().orgId;
+      
+      // Register assets: Owner, Admin, Asset Manager
+      allow create: if isAuthenticated() && 
+        request.resource.data.organizationId == getUserData().orgId &&
+        (isOwnerOrAdmin() || isAssetManager());
+        
+      // Edit assets:
+      // - Owner, Admin, Asset Manager: Full access
+      // - Maintenance/Engineer: Can update (e.g. status, details)
+      // - Technician: Can update (e.g. verification status, logs) but cannot change cost, capitalization
+      allow update: if isAuthenticated() && 
+        resource.data.organizationId == getUserData().orgId &&
+        (isOwnerOrAdmin() || isAssetManager() || isMaintenance() || isTechnician()) &&
+        (
+          isOwnerOrAdmin() || isAssetManager() || isMaintenance() ||
+          (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['cost', 'capitalizationThreshold', 'salvageValue', 'usefulLifeYears', 'depreciationMethod']))
+        );
+      
+      // Only Owner or Admin can delete assets
+      allow delete: if isAuthenticated() && 
+        resource.data.organizationId == getUserData().orgId &&
+        isOwnerOrAdmin();
+    }
+
+    // 6. Maintenance records
+    match /maintenance/{id} {
+      allow read: if isAuthenticated() && 
+        resource.data.organizationId == getUserData().orgId;
+      // Create/Update maintenance logs: Owner, Admin, Asset Manager, Maintenance, Technician
+      allow write: if isAuthenticated() && 
+        (resource == null || resource.data.organizationId == getUserData().orgId) &&
+        (request.resource.data.organizationId == getUserData().orgId) &&
+        (isOwnerOrAdmin() || isAssetManager() || isMaintenance() || isTechnician());
+    }
+
+    // 7. Impairments
+    match /impairments/{id} {
+      allow read: if isAuthenticated() && 
+        resource.data.organizationId == getUserData().orgId;
+      // Register impairments: Owner, Admin, Asset Manager, Accountant
+      allow write: if isAuthenticated() && 
+        (resource == null || resource.data.organizationId == getUserData().orgId) &&
+        (request.resource.data.organizationId == getUserData().orgId) &&
+        (isOwnerOrAdmin() || isAssetManager() || isAccountant());
+    }
+
+    // 8. Change Estimates
+    match /change_estimates/{id} {
+      allow read: if isAuthenticated() && 
+        resource.data.organizationId == getUserData().orgId;
+      // Change estimates: Owner, Admin, Asset Manager, Accountant
+      allow write: if isAuthenticated() && 
+        (resource == null || resource.data.organizationId == getUserData().orgId) &&
+        (request.resource.data.organizationId == getUserData().orgId) &&
+        (isOwnerOrAdmin() || isAssetManager() || isAccountant());
+    }
+
+    // 9. Usage Logs
+    match /usage_logs/{id} {
+      allow read: if isAuthenticated() && 
+        resource.data.organizationId == getUserData().orgId;
+      // Manage usage logs: Owner, Admin, Asset Manager, Maintenance, Technician
+      allow write: if isAuthenticated() && 
+        (resource == null || resource.data.organizationId == getUserData().orgId) &&
+        (request.resource.data.organizationId == getUserData().orgId) &&
+        (isOwnerOrAdmin() || isAssetManager() || isMaintenance() || isTechnician());
+    }
+
+    // 10. Notifications
+    match /notifications/{id} {
+      allow read: if isAuthenticated() && 
+        resource.data.organizationId == getUserData().orgId;
+      // Notifications write: can only write/update for same org
+      allow write: if isAuthenticated() && 
+        (resource == null || resource.data.organizationId == getUserData().orgId) &&
+        (request.resource.data.organizationId == getUserData().orgId);
+    }
+
+    // 11. Invitations
+    match /invitations/{id} {
+      allow read: if true; // Allow checking invitations by email before signup
+      // Only Owner/Admin/AssetManager can invite users
+      allow write: if isAuthenticated() && 
+        (isOwnerOrAdmin() || isAssetManager());
+    }
+
+    // 12. Chats
+    match /chats/{chatId} {
+      allow read, write: if isAuthenticated() && 
+        (resource == null || request.auth.uid in resource.data.participants || request.auth.uid in request.resource.data.participants);
+      
+      match /messages/{messageId} {
+        allow read, write: if isAuthenticated() && 
+          request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participants;
+      }
+    }
+
+    // 13. System Mail Queue
+    match /mail/{mailId} {
+      allow create: if isAuthenticated();
+      allow read, update, delete: if false;
+    }
+
+    // 14. Counters scoped by org and workspace
+    match /counters/{counterId} {
+      allow read, write: if isAuthenticated() && counterId.startsWith(getUserData().orgId);
+    }
+
+    // 15. Departments, Cost Centers, Locations metadata
+    match /departments/{id} {
+      allow read: if isAuthenticated() && 
+        resource.data.organizationId == getUserData().orgId;
+      allow write: if isAuthenticated() && 
+        (resource == null || resource.data.organizationId == getUserData().orgId) &&
+        (request.resource.data.organizationId == getUserData().orgId) &&
+        (isOwnerOrAdmin() || isAssetManager());
+    }
+
+    match /cost_centers/{id} {
+      allow read: if isAuthenticated() && 
+        resource.data.organizationId == getUserData().orgId;
+      allow write: if isAuthenticated() && 
+        (resource == null || resource.data.organizationId == getUserData().orgId) &&
+        (request.resource.data.organizationId == getUserData().orgId) &&
+        (isOwnerOrAdmin() || isAssetManager() || isAccountant());
+    }
+
+    match /locations/{id} {
+      allow read: if isAuthenticated() && 
+        resource.data.organizationId == getUserData().orgId;
+      allow write: if isAuthenticated() && 
+        (resource == null || resource.data.organizationId == getUserData().orgId) &&
+        (request.resource.data.organizationId == getUserData().orgId) &&
+        (isOwnerOrAdmin() || isAssetManager());
+    }
+  }
+}
