@@ -2,6 +2,8 @@
 
 Multi-tenant fixed asset tracking, custody governance, and automated **IAS 16 / EAS 10** depreciation platform built with **Flutter Clean Architecture**, **7-Role Firestore RBAC**, **Hive Offline Cache**, and a **Node.js Serverless API**.
 
+> **Note:** Sanitized showcase copy of the original private production system. Architecture and design decisions are public; client code and data remain private.
+
 > Recognized with the **Best Project Award** at the Egyptian E-Learning University (EELU), featured on the official university podcast, with modules adopted into the following academic year's curriculum.
 >
 > Live interactive case study (RBAC inspector + IAS 16 calculator): **[nourmaher.cv/work/worldassets](https://nourmaher.cv/work/worldassets)**
